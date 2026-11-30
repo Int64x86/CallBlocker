@@ -1,22 +1,14 @@
 package com.fundata.callblocker.notification
 
-import android.Manifest
 import android.app.Notification
 import android.app.Person
-import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.telecom.TelecomManager
-import android.telephony.TelephonyManager
-import androidx.core.content.ContextCompat
 import com.fundata.callblocker.data.AppSettings
-import com.fundata.callblocker.data.DbHelper
 import com.fundata.callblocker.data.DefaultDialerResolver
 import com.fundata.callblocker.data.DiagnosticsStore
-import com.fundata.callblocker.data.RuleMatcher
-import com.fundata.callblocker.vibration.CallVibrationController
+import com.fundata.callblocker.phone.IncomingCallCoordinator
 
 class CallNotificationListenerService : NotificationListenerService() {
 
@@ -34,10 +26,8 @@ class CallNotificationListenerService : NotificationListenerService() {
     }
 
     private fun handleNotification(sbn: StatusBarNotification) {
-        if (!AppSettings.isProtectionEnabled(this)) return
+        if (!AppSettings.isProtectionEnabled(this) || !IncomingCallCoordinator.isActive()) return
         val notification = sbn.notification ?: return
-        if (notification.category != Notification.CATEGORY_CALL) return
-        if (!isIncomingCallRinging()) return
 
         val ownerPackage = sbn.packageName.orEmpty()
         val postingPackage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -47,10 +37,6 @@ class CallNotificationListenerService : NotificationListenerService() {
         }
         if (!isTrustedCallPackage(ownerPackage, postingPackage)) return
 
-        DiagnosticsStore.beginIncomingCall(
-            this,
-            DiagnosticsStore.currentIncomingNumber(this)
-        )
         val texts = extractTexts(notification)
         DiagnosticsStore.saveNotificationCapture(
             this,
@@ -59,51 +45,13 @@ class CallNotificationListenerService : NotificationListenerService() {
             notification.category.orEmpty(),
             texts
         )
-
-        val normalizedText = texts
-            .map(RuleMatcher::normalizeText)
-            .filter { it.isNotEmpty() }
-            .toSet()
-        val incomingNumber = DiagnosticsStore.currentIncomingNumber(this)
-        val normalizedPhone = RuleMatcher.normalizePhone(incomingNumber)
-        val db = DbHelper(this)
-
-        val blockedText = db.valuesByType(DbHelper.TYPE_TEXT).firstOrNull { blocked ->
-            val pattern = RuleMatcher.normalizeText(blocked)
-            normalizedText.any { value -> RuleMatcher.wildcardMatches(pattern, value) }
-        }
-        if (blockedText != null) {
-            DiagnosticsStore.saveDecision(this, "Заблокирован по уведомлению: $blockedText")
-            CallVibrationController.blockCurrentCall(this)
-            endCall()
-            return
-        }
-
-        val blockedPhone = if (normalizedPhone.length >= 5) {
-            db.valuesByType(DbHelper.TYPE_PHONE).firstOrNull { blocked ->
-                val pattern = RuleMatcher.normalizePhonePattern(blocked)
-                pattern.isNotEmpty() && RuleMatcher.wildcardMatches(pattern, normalizedPhone)
-            }
-        } else {
-            null
-        }
-        if (blockedPhone != null) {
-            DiagnosticsStore.saveDecision(this, "Заблокирован по телефону: $blockedPhone")
-            CallVibrationController.blockCurrentCall(this)
-            endCall()
-            return
-        }
-
-        DiagnosticsStore.saveDecision(this, "Разрешён")
-        CallVibrationController.allowCurrentCall(this)
+        IncomingCallCoordinator.evaluateTexts(this, texts, "уведомлению")
     }
 
     private fun isTrustedCallPackage(ownerPackage: String, postingPackage: String): Boolean {
-        val configured = AppSettings.callUiPackage(this)
         val defaultDialer = DefaultDialerResolver.packageName(this).orEmpty()
         return sequenceOf(ownerPackage, postingPackage).any { packageName ->
-            packageName == configured ||
-                packageName == defaultDialer ||
+            packageName == defaultDialer ||
                 packageName.contains("incallui", ignoreCase = true) ||
                 packageName == SYSTEM_UI_PACKAGE
         }
@@ -142,40 +90,6 @@ class CallNotificationListenerService : NotificationListenerService() {
                 ?.let(result::add)
         }
         return result
-    }
-
-    @Suppress("DEPRECATION")
-    private fun isIncomingCallRinging(): Boolean {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return false
-
-        return try {
-            (getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager).callState ==
-                TelephonyManager.CALL_STATE_RINGING
-        } catch (t: Throwable) {
-            DiagnosticsStore.saveError("Notification: read call state", t)
-            false
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun endCall() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return
-
-        try {
-            val ended = (getSystemService(Context.TELECOM_SERVICE) as TelecomManager).endCall()
-            if (!ended) {
-                DiagnosticsStore.saveError(
-                    "Notification: TelecomManager.endCall",
-                    IllegalStateException("TelecomManager.endCall() returned false")
-                )
-            }
-        } catch (t: Throwable) {
-            DiagnosticsStore.saveError("Notification: TelecomManager.endCall", t)
-        }
     }
 
     companion object {

@@ -1,7 +1,6 @@
 package com.fundata.callblocker.data
 
 import android.content.Context
-import android.view.accessibility.AccessibilityEvent
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -10,13 +9,9 @@ object DiagnosticsStore {
     private const val PREF = "diagnostics"
     private const val KEY_TIME = "time"
     private const val KEY_PACKAGE = "package"
-    private const val KEY_CLASS = "class"
-    private const val KEY_EVENT_TYPE = "event_type"
     private const val KEY_TEXT = "text"
     private const val KEY_DECISION = "decision"
     private const val KEY_INCOMING_NUMBER = "incoming_number"
-    private const val KEY_WINDOW_PACKAGES = "window_packages"
-    private const val KEY_CALL_WINDOW_ID = "call_window_id"
     private const val KEY_NOTIFICATION_PACKAGE = "notification_package"
     private const val KEY_NOTIFICATION_OP_PACKAGE = "notification_op_package"
     private const val KEY_NOTIFICATION_CATEGORY = "notification_category"
@@ -80,12 +75,8 @@ object DiagnosticsStore {
             edit
                 .putLong(KEY_TIME, System.currentTimeMillis())
                 .putString(KEY_PACKAGE, "")
-                .putString(KEY_CLASS, "")
-                .putInt(KEY_EVENT_TYPE, 0)
                 .putString(KEY_TEXT, "")
                 .putString(KEY_INCOMING_NUMBER, "")
-                .putString(KEY_WINDOW_PACKAGES, "")
-                .putInt(KEY_CALL_WINDOW_ID, -1)
                 .putString(KEY_NOTIFICATION_PACKAGE, "")
                 .putString(KEY_NOTIFICATION_OP_PACKAGE, "")
                 .putString(KEY_NOTIFICATION_CATEGORY, "")
@@ -118,31 +109,16 @@ object DiagnosticsStore {
         return prefs.getString(KEY_INCOMING_NUMBER, "").orEmpty()
     }
 
-    fun saveCapture(
+    fun saveAccessibilityCapture(
         context: Context,
-        event: AccessibilityEvent,
-        texts: Collection<String>,
-        windowPackages: Collection<String>,
-        callWindowId: Int
+        packageName: String,
+        texts: Collection<String>
     ) {
-        val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-        val packages = prefs.getString(KEY_WINDOW_PACKAGES, "")
-            .orEmpty()
-            .lineSequence()
-            .filter { it.isNotBlank() }
-            .toMutableSet()
-        packages.addAll(windowPackages.filter { it.isNotBlank() })
-        event.packageName?.toString()?.takeIf { it.isNotBlank() }?.let(packages::add)
-
-        prefs.edit()
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putLong(KEY_TIME, System.currentTimeMillis())
-            .putString(KEY_PACKAGE, event.packageName?.toString().orEmpty())
-            .putString(KEY_CLASS, event.className?.toString().orEmpty())
-            .putInt(KEY_EVENT_TYPE, event.eventType)
+            .putString(KEY_PACKAGE, packageName)
             .putString(KEY_TEXT, texts.joinToString("\n"))
-            .putString(KEY_WINDOW_PACKAGES, packages.sorted().joinToString("\n"))
-            .putInt(KEY_CALL_WINDOW_ID, callWindowId)
-            .putString(KEY_DECISION, "Проверяется")
+            .putString(KEY_DECISION, "Проверяется Accessibility")
             .apply()
     }
 
@@ -176,13 +152,9 @@ object DiagnosticsStore {
         return Snapshot(
             time = prefs.getLong(KEY_TIME, 0L),
             packageName = prefs.getString(KEY_PACKAGE, "").orEmpty(),
-            className = prefs.getString(KEY_CLASS, "").orEmpty(),
-            eventType = prefs.getInt(KEY_EVENT_TYPE, 0),
             text = prefs.getString(KEY_TEXT, "").orEmpty(),
             decision = prefs.getString(KEY_DECISION, "Нет данных").orEmpty(),
             incomingNumber = prefs.getString(KEY_INCOMING_NUMBER, "").orEmpty(),
-            windowPackages = prefs.getString(KEY_WINDOW_PACKAGES, "").orEmpty(),
-            callWindowId = prefs.getInt(KEY_CALL_WINDOW_ID, -1),
             notificationPackage = prefs.getString(KEY_NOTIFICATION_PACKAGE, "").orEmpty(),
             notificationOpPackage = prefs.getString(KEY_NOTIFICATION_OP_PACKAGE, "").orEmpty(),
             notificationCategory = prefs.getString(KEY_NOTIFICATION_CATEGORY, "").orEmpty(),
@@ -198,13 +170,9 @@ object DiagnosticsStore {
     data class Snapshot(
         val time: Long,
         val packageName: String,
-        val className: String,
-        val eventType: Int,
         val text: String,
         val decision: String,
         val incomingNumber: String,
-        val windowPackages: String,
-        val callWindowId: Int,
         val notificationPackage: String,
         val notificationOpPackage: String,
         val notificationCategory: String,

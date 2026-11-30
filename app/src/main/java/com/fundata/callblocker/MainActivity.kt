@@ -1,29 +1,29 @@
 package com.fundata.callblocker
 
 import android.Manifest
+import android.app.Activity
+import android.app.role.RoleManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.telephony.TelephonyManager
 import android.view.View
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.LinearLayout
 import android.widget.Spinner
-import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -32,22 +32,24 @@ import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.fundata.callblocker.access.CallUiAccessibilityService
 import com.fundata.callblocker.data.AppSettings
+import com.fundata.callblocker.data.CallRecord
 import com.fundata.callblocker.data.DbHelper
 import com.fundata.callblocker.data.DefaultDialerResolver
 import com.fundata.callblocker.data.DiagnosticsStore
 import com.fundata.callblocker.data.SystemCallLogReader
 import com.fundata.callblocker.databinding.ActivityMainBinding
-import com.fundata.callblocker.ringtone.RingtonePreparer
+import com.fundata.callblocker.databinding.ItemSimAlertSettingsBinding
+import com.fundata.callblocker.phone.IncomingCallCoordinator
+import com.fundata.callblocker.phone.SimResolver
 import com.fundata.callblocker.ui.BlockedAdapter
 import com.fundata.callblocker.ui.CallsAdapter
-import com.fundata.callblocker.vibration.CallVibrationController
 import com.google.android.material.tabs.TabLayout
-import com.google.android.material.button.MaterialButton
 import java.text.DateFormat
 import java.util.Date
-import kotlin.concurrent.thread
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
@@ -58,16 +60,45 @@ class MainActivity : AppCompatActivity() {
     private val uiPrefs by lazy { getSharedPreferences("ui_state", MODE_PRIVATE) }
     private var tabsUnlocked = false
     private var ignoreTabCallback = false
-    private var ignoreRingtoneSwitch = false
     private var diagnosticsTapCount = 0
     private var lastDiagnosticsTapAt = 0L
     private var diagnosticsUnlocked = false
+    private var pendingRingtoneSubscriptionId: Int? = null
+    private val callLoader = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val loadedCalls = ArrayList<CallRecord>()
+    private var callSearchQuery = ""
+    private var nextCallOffset = 0
+    private var callLoading = false
+    private var allCallsLoaded = false
+    private var callLoadGeneration = 0
+    private var firstResume = true
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             refreshCalls()
+            refreshSimSettings()
             updateStatus()
-            requestBatteryOptimizationOnce()
+            if (missingRequiredPermissions().isEmpty()) requestCallScreeningRole()
+        }
+
+    private val callScreeningRoleLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            updateStatus()
+        }
+
+    @Suppress("DEPRECATION")
+    private val ringtoneLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val subscriptionId = pendingRingtoneSubscriptionId ?: return@registerForActivityResult
+            pendingRingtoneSubscriptionId = null
+            if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+
+            val pickedUri = result.data
+                ?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            val customUri = pickedUri?.takeUnless { it == Settings.System.DEFAULT_RINGTONE_URI }
+            AppSettings.setRingtoneUri(this, subscriptionId, customUri)
+            refreshSimSettings()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,11 +122,25 @@ class MainActivity : AppCompatActivity() {
             onEdit = { rule -> showEditDialog(rule) }
         )
 
-        binding.callsList.layoutManager = LinearLayoutManager(this)
+        val callsLayoutManager = LinearLayoutManager(this)
+        binding.callsList.layoutManager = callsLayoutManager
         binding.callsList.adapter = callsAdapter
+        binding.callsList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0) return
+                val lastVisible = callsLayoutManager.findLastVisibleItemPosition()
+                if (lastVisible >= callsAdapter.itemCount - CALL_LOAD_THRESHOLD) {
+                    loadNextCallPage()
+                }
+            }
+        })
+        binding.callSearchInput.doAfterTextChanged { text ->
+            callSearchQuery = text?.toString().orEmpty().trim()
+            applyCallFilter()
+            if (callSearchQuery.isNotEmpty()) loadNextCallPage()
+        }
         binding.callsSwipeRefresh.setOnRefreshListener {
             refreshCalls()
-            binding.callsSwipeRefresh.isRefreshing = false
         }
         binding.callsSwipeRefresh.setOnChildScrollUpCallback { _, _ ->
             binding.callsList.canScrollVertically(-1)
@@ -133,89 +178,37 @@ class MainActivity : AppCompatActivity() {
         binding.protectionSwitch.isEnabled = setupComplete
         binding.protectionSwitch.setOnCheckedChangeListener { _, checked ->
             AppSettings.setProtectionEnabled(this, checked)
-            CallVibrationController.syncPersistentState(this)
+            if (!checked) IncomingCallCoordinator.onCallStateFinished(this)
             updateStatus()
         }
 
-        val initialCallUiPackage = AppSettings.callUiPackage(this)
-        AppSettings.setCallUiPackage(this, initialCallUiPackage)
-        binding.callUiPackageEdit.setText(initialCallUiPackage)
-        binding.callUiPackageEdit.doAfterTextChanged { value ->
-            AppSettings.setCallUiPackage(this, value?.toString().orEmpty())
-        }
-        binding.callUiPackageHelpButton.setOnClickListener {
-            showHelp(
-                "Пакет окна звонка",
-                "Пакет приложения, из окна которого Accessibility читает текст входящего звонка. " +
-                    "Он определяется по системной звонилке и сохраняется автоматически. " +
-                    "Если в диагностике всплывающее окно принадлежит другому пакету, " +
-                    "укажите этот пакет вручную."
-            )
-        }
-
-        binding.vibrationDelaySwitch.isChecked = AppSettings.isVibrationDelayEnabled(this)
-        binding.vibrationDelaySwitch.setOnCheckedChangeListener { _, checked ->
-            AppSettings.setVibrationDelayEnabled(this, checked)
-            CallVibrationController.syncPersistentState(this)
-            if (checked) {
-                showSoundSettingsPrompt(
-                    "Отключите «Вибрация при звонке» вручную в настройках телефона. " +
-                        "Приложение будет запускать собственную вибрацию с задержкой " +
-                        "только для разрешённых звонков."
-                )
-            }
-        }
-
-        updateRingtoneSwitch()
-        binding.ringtoneDelaySwitch.setOnCheckedChangeListener { _, checked ->
-            if (ignoreRingtoneSwitch) return@setOnCheckedChangeListener
-            if (checked) prepareDelayedRingtone()
-        }
-
         binding.addBlockedButton.setOnClickListener { showAddDialog() }
-        binding.accessibilityButton.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-        binding.ringtoneHelpButton.setOnClickListener {
-            showHelp(
-                "Задерживать рингтон",
-                "Создаёт копию текущего рингтона с 1 секундой тишины в начале. " +
-                    "Это даёт приложению время проверить и отклонить звонок до начала мелодии. " +
-                    "После создания выберите CallBlocker_Delayed.wav вручную в настройках " +
-                    "звука для каждой нужной SIM-карты."
-            )
-        }
-        binding.vibrationHelpButton.setOnClickListener {
-            showHelp(
-                "Задерживать вибрацию",
-                "Запускает собственную вибрацию через 1 секунду. " +
-                        "Это даёт приложению время проверить и отклонить звонок до начала вибрации"
-            )
-        }
         binding.checkPermissionsButton.setOnClickListener { checkPermissions() }
 
         requestInitialPermissions()
         refreshCalls()
         refreshBlocked()
+        refreshSimSettings()
         updateStatus()
 
-        tabsUnlocked = uiPrefs.getBoolean(KEY_SETUP_COMPLETE, false) && isAccessibilityEnabled()
+        tabsUnlocked = uiPrefs.getBoolean(KEY_SETUP_COMPLETE, false) &&
+            isCallScreeningRoleHeld() && isNotificationAccessEnabled()
         setTabsEnabled(tabsUnlocked)
         showPage(if (tabsUnlocked) 1 else 0)
     }
 
     override fun onResume() {
         super.onResume()
-        CallVibrationController.syncPersistentState(this)
-        val savedCallUiPackage = AppSettings.callUiPackage(this)
-        if (binding.callUiPackageEdit.text?.toString() != savedCallUiPackage) {
-            binding.callUiPackageEdit.setText(savedCallUiPackage)
+        if (firstResume) {
+            firstResume = false
+        } else {
+            refreshCalls()
         }
-        refreshCalls()
         refreshBlocked()
+        refreshSimSettings()
         updateStatus()
 
-        if (!isAccessibilityEnabled()) {
+        if (!isCallScreeningRoleHeld() || !isNotificationAccessEnabled()) {
             tabsUnlocked = false
             setTabsEnabled(false)
             if (binding.tabLayout.selectedTabPosition != DIAGNOSTICS_TAB) showPage(0)
@@ -238,7 +231,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     1 -> if (tabsUnlocked) {
                         showPage(1)
-                        refreshCalls()
+                        if (loadedCalls.isEmpty() && !callLoading) refreshCalls()
                     } else lockedMessage()
                     2 -> if (tabsUnlocked) {
                         showPage(2)
@@ -263,7 +256,7 @@ class MainActivity : AppCompatActivity() {
     private fun lockedMessage() {
         Toast.makeText(
             this,
-            "Сначала включите AccessibilityService и нажмите «Проверить разрешения»",
+            "Сначала назначьте фильтр звонков и разрешите доступ к уведомлениям",
             Toast.LENGTH_SHORT
         ).show()
         selectTab(0)
@@ -301,8 +294,16 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Разрешите доступ к звонкам и телефону", Toast.LENGTH_LONG).show()
                 permissionLauncher.launch(missingRequiredPermissions().toTypedArray())
             }
+            !isCallScreeningRoleHeld() -> {
+                Toast.makeText(this, "Назначьте CallBlocker фильтром звонков", Toast.LENGTH_LONG).show()
+                requestCallScreeningRole()
+            }
             !isAccessibilityEnabled() -> {
-                Toast.makeText(this, "AccessibilityService не включён", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    this,
+                    "Включите резервное чтение подписи в Accessibility",
+                    Toast.LENGTH_LONG
+                ).show()
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
             !isNotificationAccessEnabled() -> {
@@ -312,14 +313,6 @@ class MainActivity : AppCompatActivity() {
                     Toast.LENGTH_LONG
                 ).show()
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            }
-            !isBatteryOptimizationDisabled() -> {
-                Toast.makeText(
-                    this,
-                    "Отключите энергосбережение для приложения",
-                    Toast.LENGTH_LONG
-                ).show()
-                requestBatteryOptimizationExemption()
             }
             else -> {
                 tabsUnlocked = true
@@ -474,7 +467,7 @@ class MainActivity : AppCompatActivity() {
         if (missing.isNotEmpty()) {
             permissionLauncher.launch(missing.toTypedArray())
         } else {
-            binding.root.post { requestBatteryOptimizationOnce() }
+            binding.root.post { requestCallScreeningRole() }
         }
     }
 
@@ -488,210 +481,149 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
 
-    private fun requestBatteryOptimizationOnce() {
-        if (isBatteryOptimizationDisabled() ||
-            uiPrefs.getBoolean(KEY_BATTERY_REQUEST_SHOWN, false)
-        ) return
-
-        uiPrefs.edit().putBoolean(KEY_BATTERY_REQUEST_SHOWN, true).apply()
-        requestBatteryOptimizationExemption()
-    }
-
-    private fun requestBatteryOptimizationExemption() {
-        if (isBatteryOptimizationDisabled()) {
-            return
-        }
-
-        try {
-            startActivity(
-                Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:$packageName")
-                )
-            )
-        } catch (t: Throwable) {
-            DiagnosticsStore.saveError("Settings: request battery optimization exemption", t)
-            openBatteryOptimizationSettings()
-        }
-    }
-
-    private fun openBatteryOptimizationSettings() {
-        try {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        } catch (t: Throwable) {
-            DiagnosticsStore.saveError("Settings: open battery optimization settings", t)
-            startActivity(
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:$packageName")
-                )
-            )
-        }
-    }
-
-    private fun isBatteryOptimizationDisabled(): Boolean = try {
-        val power = getSystemService(POWER_SERVICE) as PowerManager
-        power.isIgnoringBatteryOptimizations(packageName)
-    } catch (t: Throwable) {
-        DiagnosticsStore.saveError("Settings: check battery optimization status", t)
-        false
-    }
-
-    private fun prepareDelayedRingtone() {
-        updateRingtoneSwitch(enabled = false, checked = true)
-
-        val progressLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            val pad = (24 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad, pad, pad)
-
-            addView(ProgressBar(this@MainActivity).apply {
-                isIndeterminate = true
-            }, LinearLayout.LayoutParams(
-                (32 * resources.displayMetrics.density).toInt(),
-                (32 * resources.displayMetrics.density).toInt()
-            ))
-
-            addView(TextView(this@MainActivity).apply {
-                text = "Подготовка рингтона..."
-                textSize = 16f
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = (16 * resources.displayMetrics.density).toInt()
-            })
-        }
-
-        val progressDialog = AlertDialog.Builder(this)
-            .setView(progressLayout)
-            .create()
-            .apply {
-                setCancelable(false)
-                setCanceledOnTouchOutside(false)
-                show()
-            }
-
-        thread {
-            try {
-                val result = RingtonePreparer.prepare(this, 1000)
-                runOnUiThread {
-                    if (!isFinishing && progressDialog.isShowing) {
-                        progressDialog.dismiss()
-                    }
-                    updateRingtoneSwitch(enabled = true, checked = true)
-                    showSoundSettingsPrompt(
-                        if (result.created) {
-                            "Рингтон CallBlocker_Delayed.wav создан. Установите его вручную " +
-                                "для каждой нужной SIM-карты."
-                        } else {
-                            "Рингтон CallBlocker_Delayed.wav уже существует. Установите его " +
-                                "вручную для каждой нужной SIM-карты."
-                        }
-                    )
-                }
-            } catch (t: Throwable) {
-                DiagnosticsStore.saveError("Ringtone: prepare delayed ringtone", t)
-                runOnUiThread {
-                    if (!isFinishing && progressDialog.isShowing) {
-                        progressDialog.dismiss()
-                    }
-                    updateRingtoneSwitch()
-                    Toast.makeText(
-                        this,
-                        "Ошибка подготовки: ${t.message ?: t.javaClass.simpleName}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
-    }
-
-    private fun updateRingtoneSwitch(
-        enabled: Boolean = true,
-        checked: Boolean = try {
-            RingtonePreparer.isDelayedRingtoneActive(this)
-        } catch (t: Throwable) {
-            DiagnosticsStore.saveError("Ringtone: check delayed ringtone state", t)
-            false
-        }
-    ) {
-        ignoreRingtoneSwitch = true
-        binding.ringtoneDelaySwitch.isChecked = checked
-        binding.ringtoneDelaySwitch.isEnabled = enabled
-        ignoreRingtoneSwitch = false
-    }
-
-    private fun openSoundSettings() {
-        try {
-            startActivity(Intent(Settings.ACTION_SOUND_SETTINGS))
-        } catch (t: Throwable) {
-            DiagnosticsStore.saveError("Settings: open sound settings", t)
-            startActivity(Intent(Settings.ACTION_SETTINGS))
-        }
-    }
-
-    private fun showSoundSettingsPrompt(message: String) {
-        val density = resources.displayMetrics.density
-        val padding = (24 * density).toInt()
-        val primaryColor = ContextCompat.getColor(this, R.color.seed)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padding, padding, padding, padding)
-        }
-        container.addView(TextView(this).apply {
-            text = message
-            textSize = 16f
-        })
-
-        val dialog = AlertDialog.Builder(this).setView(container).create()
-        fun button(title: String, onClick: () -> Unit): MaterialButton =
-            MaterialButton(this).apply {
-                text = title
-                setTextColor(android.graphics.Color.WHITE)
-                backgroundTintList = ColorStateList.valueOf(primaryColor)
-                setOnClickListener { onClick() }
-            }
-
-        container.addView(
-            button("Открыть настройки") {
-                dialog.dismiss()
-                openSoundSettings()
-            },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (20 * density).toInt() }
-        )
-        container.addView(
-            button("Позже") { dialog.dismiss() },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (8 * density).toInt() }
-        )
-        dialog.show()
-    }
-
-    private fun showHelp(title: String, message: String) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton("Понятно", null)
-            .show()
-    }
-
     private fun refreshCalls() {
-        val calls = reader.read(300)
-        callsAdapter.submit(calls)
-        binding.emptyView.visibility = if (calls.isEmpty()) View.VISIBLE else View.GONE
+        callLoadGeneration++
+        loadedCalls.clear()
+        nextCallOffset = 0
+        callLoading = false
+        allCallsLoaded = false
+        callsAdapter.submit(emptyList())
+        binding.emptyView.text = "Загрузка..."
+        binding.emptyView.visibility = View.VISIBLE
+        loadNextCallPage()
+    }
+
+    private fun loadNextCallPage() {
+        if (callLoading || allCallsLoaded || nextCallOffset >= MAX_CALLS) return
+
+        val generation = callLoadGeneration
+        val offset = nextCallOffset
+        val limit = minOf(CALL_PAGE_SIZE, MAX_CALLS - offset)
+        callLoading = true
+
+        callLoader.execute {
+            val page = try {
+                reader.readPage(limit, offset)
+            } catch (t: Throwable) {
+                DiagnosticsStore.saveError("Calls: load page $offset", t)
+                SystemCallLogReader.Page(emptyList(), false)
+            }
+
+            mainHandler.post {
+                if (isDestroyed || generation != callLoadGeneration) return@post
+
+                callLoading = false
+                binding.callsSwipeRefresh.isRefreshing = false
+                loadedCalls.addAll(page.calls)
+                nextCallOffset += page.calls.size
+                allCallsLoaded = !page.hasMore || page.calls.isEmpty() ||
+                    nextCallOffset >= MAX_CALLS
+                applyCallFilter()
+
+                if (callSearchQuery.isNotEmpty() && !allCallsLoaded) {
+                    loadNextCallPage()
+                }
+            }
+        }
+    }
+
+    private fun applyCallFilter() {
+        val query = callSearchQuery.lowercase()
+        val queryDigits = query.filter(Char::isDigit)
+        val visibleCalls = if (query.isEmpty()) {
+            loadedCalls.toList()
+        } else {
+            loadedCalls.filter { call ->
+                sequenceOf(call.number, call.cachedName, call.preferredDisplayName)
+                    .filterNotNull()
+                    .any { value -> value.contains(query, ignoreCase = true) } ||
+                    queryDigits.isNotEmpty() &&
+                    call.number.filter(Char::isDigit).contains(queryDigits)
+            }
+        }
+
+        callsAdapter.submit(visibleCalls)
+        binding.emptyView.visibility = if (visibleCalls.isEmpty()) View.VISIBLE else View.GONE
+        binding.emptyView.text = when {
+            callLoading -> if (query.isEmpty()) "Загрузка..." else "Поиск..."
+            query.isNotEmpty() -> "Ничего не найдено"
+            else -> "Журнал пуст"
+        }
     }
 
     private fun refreshBlocked() {
         val rules = db.allRules()
         blockedAdapter.submit(rules)
         binding.blockedEmptyView.visibility = if (rules.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun refreshSimSettings() {
+        binding.simSettingsContainer.removeAllViews()
+
+        val sims = SimResolver.activeSims(this)
+        binding.simSettingsEmptyText.visibility = if (sims.isEmpty()) View.VISIBLE else View.GONE
+        binding.simSettingsEmptyText.text = if (
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            "Разрешите доступ к телефону для определения SIM"
+        } else {
+            "Активные SIM не найдены"
+        }
+
+        sims.forEach { sim -> addSimSettings(sim) }
+    }
+
+    private fun addSimSettings(sim: SimResolver.ActiveSim) {
+        val item = ItemSimAlertSettingsBinding.inflate(
+            layoutInflater,
+            binding.simSettingsContainer,
+            false
+        )
+        val simName = sim.displayName.ifBlank { "SIM ${sim.slotIndex + 1}" }
+        item.simNameText.text = "SIM ${sim.slotIndex + 1} — $simName"
+        item.ringtoneButton.text = ringtoneButtonText(sim.subscriptionId)
+        item.ringtoneButton.setOnClickListener { openRingtonePicker(sim.subscriptionId) }
+
+        item.vibrationSwitch.isChecked =
+            AppSettings.isVibrationEnabled(this, sim.subscriptionId)
+        item.vibrationSwitch.setOnCheckedChangeListener { _, enabled ->
+            AppSettings.setVibrationEnabled(this, sim.subscriptionId, enabled)
+        }
+
+        binding.simSettingsContainer.addView(item.root)
+    }
+
+    private fun openRingtonePicker(subscriptionId: Int) {
+        pendingRingtoneSubscriptionId = subscriptionId
+        val currentUri = AppSettings.ringtoneUri(this, subscriptionId)
+            ?: Settings.System.DEFAULT_RINGTONE_URI
+        ringtoneLauncher.launch(
+            Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_RINGTONE)
+                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                putExtra(
+                    RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI,
+                    Settings.System.DEFAULT_RINGTONE_URI
+                )
+                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, currentUri)
+            }
+        )
+    }
+
+    private fun ringtoneButtonText(subscriptionId: Int): String {
+        val customUri = AppSettings.ringtoneUri(this, subscriptionId)
+        val uri = customUri
+            ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE)
+        val title = uri?.let { selectedUri ->
+            RingtoneManager.getRingtone(this, selectedUri)?.getTitle(this)
+        }.orEmpty().ifBlank { "не выбрана" }
+        return if (customUri == null) {
+            "Мелодия: По умолчанию ($title)"
+        } else {
+            "Мелодия: $title"
+        }
     }
 
     private fun registerDiagnosticsTap() {
@@ -714,6 +646,16 @@ class MainActivity : AppCompatActivity() {
         refreshDiagnostics()
     }
 
+    @Suppress("DEPRECATION")
+    private fun installedVersion(): String = try {
+        val packageInfo = packageManager.getPackageInfo(packageName, 0)
+        val versionName = packageInfo.versionName.orEmpty().ifBlank { "неизвестно" }
+        "$versionName (${packageInfo.longVersionCode})"
+    } catch (t: Throwable) {
+        DiagnosticsStore.saveError("Diagnostics: read installed app version", t)
+        "неизвестно"
+    }
+
     private fun refreshDiagnostics() {
         val snapshot = DiagnosticsStore.read(this)
         val lastCapture = if (snapshot.time == 0L) {
@@ -724,24 +666,20 @@ class MainActivity : AppCompatActivity() {
 
         binding.diagnosticsText.setText(buildString {
             appendLine("ПРИЛОЖЕНИЕ")
-            appendLine("Версия: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("Версия: ${installedVersion()}")
             appendLine("Устройство: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Android: ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
             appendLine()
             appendLine("СОСТОЯНИЕ")
             appendLine("Блокировка: ${yesNo(AppSettings.isProtectionEnabled(this@MainActivity))}")
+            appendLine("Фильтр звонков: ${yesNo(isCallScreeningRoleHeld())}")
             appendLine("Accessibility: ${yesNo(isAccessibilityEnabled())}")
             appendLine("Доступ к уведомлениям: ${yesNo(isNotificationAccessEnabled())}")
             appendLine("Звонилка по умолчанию: ${DefaultDialerResolver.packageName(this@MainActivity) ?: "не определена"}")
-            appendLine("Пакет окна в настройках: ${AppSettings.callUiPackage(this@MainActivity).ifBlank { "не задан" }}")
             appendLine("Телефон: ${permissionState(Manifest.permission.READ_PHONE_STATE)}")
             appendLine("Журнал звонков: ${permissionState(Manifest.permission.READ_CALL_LOG)}")
             appendLine("Контакты: ${permissionState(Manifest.permission.READ_CONTACTS)}")
             appendLine("Управление звонком: ${permissionState(Manifest.permission.ANSWER_PHONE_CALLS)}")
-            appendLine("Задержка рингтона: ${yesNo(RingtonePreparer.isDelayedRingtoneActive(this@MainActivity))}")
-            appendLine("Задержка вибрации: ${yesNo(AppSettings.isVibrationDelayEnabled(this@MainActivity))}")
-            appendLine("Энергосбережение отключено: ${yesNo(isBatteryOptimizationDisabled())}")
-            appendLine("Текущий рингтон: ${RingtoneManager.getActualDefaultRingtoneUri(this@MainActivity, RingtoneManager.TYPE_RINGTONE) ?: "нет"}")
             appendLine("Состояние звонка: ${currentCallState()}")
             appendLine("Правил блокировки: ${db.allRules().size}")
             appendLine()
@@ -749,12 +687,6 @@ class MainActivity : AppCompatActivity() {
             appendLine("Время: $lastCapture")
             appendLine("Решение: ${snapshot.decision}")
             appendLine("Входящий номер: ${snapshot.incomingNumber.ifBlank { "не получен" }}")
-            appendLine("Пакет события: ${snapshot.packageName.ifBlank { "нет данных" }}")
-            appendLine("ID выбранного окна звонка: ${snapshot.callWindowId.takeIf { it >= 0 } ?: "не выбрано"}")
-            appendLine("Класс: ${snapshot.className.ifBlank { "нет данных" }}")
-            appendLine("Тип события: ${AccessibilityEvent.eventTypeToString(snapshot.eventType)} (${snapshot.eventType})")
-            appendLine("Пакеты окон:")
-            appendLine(snapshot.windowPackages.ifBlank { "нет данных" })
             appendLine()
             appendLine("УВЕДОМЛЕНИЕ ЗВОНКА")
             appendLine("Владелец: ${snapshot.notificationPackage.ifBlank { "нет данных" }}")
@@ -773,7 +705,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             appendLine()
-            appendLine("ТЕКСТ ACCESSIBILITY")
+            appendLine("ACCESSIBILITY (${snapshot.packageName.ifBlank { "нет пакета" }})")
             appendLine(snapshot.text.ifBlank { "нет данных" })
             appendLine()
             appendLine("ERRORS (LAST 30)")
@@ -821,22 +753,38 @@ class MainActivity : AppCompatActivity() {
     private fun isNotificationAccessEnabled(): Boolean =
         NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
 
+    private fun isCallScreeningRoleHeld(): Boolean =
+        (getSystemService(ROLE_SERVICE) as RoleManager)
+            .isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
+
+    private fun requestCallScreeningRole() {
+        if (isCallScreeningRoleHeld()) return
+        val roleManager = getSystemService(ROLE_SERVICE) as RoleManager
+        callScreeningRoleLauncher.launch(
+            roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
+        )
+    }
+
     private fun updateStatus() {
         val enabled = AppSettings.isProtectionEnabled(this)
         if (binding.protectionSwitch.isChecked != enabled) {
             binding.protectionSwitch.isChecked = enabled
         }
-        val vibrationDelayEnabled = AppSettings.isVibrationDelayEnabled(this)
-        if (binding.vibrationDelaySwitch.isChecked != vibrationDelayEnabled) {
-            binding.vibrationDelaySwitch.isChecked = vibrationDelayEnabled
-        }
-        updateRingtoneSwitch()
+    }
+
+    override fun onDestroy() {
+        callLoadGeneration++
+        callLoader.shutdownNow()
+        super.onDestroy()
     }
 
     companion object {
         private const val KEY_SETUP_COMPLETE = "setup_complete"
-        private const val KEY_BATTERY_REQUEST_SHOWN = "battery_request_shown"
         private const val DIAGNOSTICS_TAB = 3
         private const val DIAGNOSTICS_TAP_TIMEOUT_MS = 1_500L
+        private const val CALL_PAGE_SIZE = 40
+        private const val CALL_LOAD_THRESHOLD = 8
+        private const val MAX_CALLS = 300
     }
+
 }

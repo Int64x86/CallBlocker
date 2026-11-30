@@ -1,12 +1,11 @@
 package com.fundata.callblocker.data
 
 import android.content.Context
+import android.net.Uri
 
 object AppSettings {
     private const val PREF = "settings"
     private const val KEY_ENABLED = "protection_enabled"
-    private const val KEY_VIBRATION_DELAY = "vibration_delay_enabled"
-    private const val KEY_CALL_UI_PACKAGE = "call_ui_package"
 
     fun isProtectionEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -19,35 +18,35 @@ object AppSettings {
             .apply()
     }
 
-    fun isVibrationDelayEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-            .getBoolean(KEY_VIBRATION_DELAY, false)
+    fun ringtoneUri(context: Context, subscriptionId: Int): Uri? =
+        preferences(context)
+            .getString(simKey(subscriptionId, "ringtone"), null)
+            ?.let(Uri::parse)
 
-    fun setVibrationDelayEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+    fun setRingtoneUri(context: Context, subscriptionId: Int, uri: Uri?) {
+        preferences(context)
             .edit()
-            .putBoolean(KEY_VIBRATION_DELAY, enabled)
+            .putString(simKey(subscriptionId, "ringtone"), uri?.toString())
             .apply()
     }
 
-    fun callUiPackage(context: Context): String {
-        val saved = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-            .getString(KEY_CALL_UI_PACKAGE, null)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        val defaultDialer = DefaultDialerResolver.packageName(context)
-        val detected = DefaultDialerResolver.callUiPackageName(context)
-        return when {
-            saved == null -> detected.orEmpty()
-            saved == defaultDialer && detected != null -> detected
-            else -> saved
-        }
-    }
+    fun isVibrationEnabled(context: Context, subscriptionId: Int): Boolean =
+        preferences(context).getBoolean(simKey(subscriptionId, "vibration"), true)
 
-    fun setCallUiPackage(context: Context, packageName: String) {
-        context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+    fun setVibrationEnabled(
+        context: Context,
+        subscriptionId: Int,
+        enabled: Boolean
+    ) {
+        preferences(context)
             .edit()
-            .putString(KEY_CALL_UI_PACKAGE, packageName.trim())
+            .putBoolean(simKey(subscriptionId, "vibration"), enabled)
             .apply()
     }
+
+    private fun preferences(context: Context) =
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    private fun simKey(subscriptionId: Int, setting: String): String =
+        "sim_${subscriptionId}_$setting"
 }

@@ -1,0 +1,20 @@
+{
+  "version": 3,
+  "artifactType": {
+    "type": "APK",
+    "kind": "Directory"
+  },
+  "applicationId": "com.fundata.calllabelblocker",
+  "variantName": "release",
+  "elements": [
+    {
+      "type": "SINGLE",
+      "filters": [],
+      "attributes": [],
+      "versionCode": 69,
+      "versionName": "1.11.45",
+      "outputFile": "app-release.apk"
+    }
+  ],
+  "elementType": "File"
+}

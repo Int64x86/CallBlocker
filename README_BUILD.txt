@@ -1,9 +1,9 @@
 Open the CallBlocker ROOT folder in Android Studio.
 Required:
-- Gradle: 8.11.1 (defined in gradle/wrapper/gradle-wrapper.properties)
-- Gradle JDK: 17
-- Android Gradle Plugin: 8.9.1
-- Kotlin: 2.1.20
+- Gradle: 7.5 (defined in gradle/wrapper/gradle-wrapper.properties)
+- Gradle JDK: 11
+- Android Gradle Plugin: 7.4.0
+- Kotlin: 1.7.10
 
 If Android Studio asks which Gradle distribution to use, choose:
 "gradle-wrapper.properties" / Wrapper.

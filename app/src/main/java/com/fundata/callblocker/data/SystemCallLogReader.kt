@@ -10,11 +10,13 @@ import androidx.core.content.ContextCompat
 
 class SystemCallLogReader(private val context: Context) {
 
-    fun read(limit: Int = 300): List<CallRecord> {
+    data class Page(val calls: List<CallRecord>, val hasMore: Boolean)
+
+    fun readPage(limit: Int, offset: Int): Page {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            return emptyList()
+            return Page(emptyList(), false)
         }
 
         val calls = ArrayList<CallRecord>()
@@ -25,7 +27,9 @@ class SystemCallLogReader(private val context: Context) {
             null,
             null,
             "${CallLog.Calls.DATE} DESC"
-        ) ?: return emptyList()
+        ) ?: return Page(emptyList(), false)
+
+        var hasMore = false
 
         cursor.use { c ->
             val idIndex = c.getColumnIndex(CallLog.Calls._ID)
@@ -34,6 +38,9 @@ class SystemCallLogReader(private val context: Context) {
             val dateIndex = c.getColumnIndex(CallLog.Calls.DATE)
             val typeIndex = c.getColumnIndex(CallLog.Calls.TYPE)
             val preferredIndex = c.getColumnIndex("preferred_display_name")
+
+            hasMore = c.count > offset + limit
+            c.moveToPosition(offset - 1)
 
             var count = 0
             while (c.moveToNext() && count < limit) {
@@ -44,7 +51,7 @@ class SystemCallLogReader(private val context: Context) {
                 }
                 val contactName = lookupContactName(number, contactNames)
                 calls += CallRecord(
-                    id = if (idIndex >= 0) c.getLong(idIndex) else count.toLong(),
+                    id = if (idIndex >= 0) c.getLong(idIndex) else (offset + count).toLong(),
                     number = number,
                     preferredDisplayName = stringOrNull(c, preferredIndex),
                     cachedName = contactName ?: stringOrNull(c, nameIndex),
@@ -54,7 +61,7 @@ class SystemCallLogReader(private val context: Context) {
                 count++
             }
         }
-        return calls
+        return Page(calls, hasMore)
     }
 
     private fun stringOrNull(c: android.database.Cursor, index: Int): String? {
@@ -95,7 +102,7 @@ class SystemCallLogReader(private val context: Context) {
 
     fun findRecentByNumber(number: String, maxAgeMs: Long = 15_000): CallRecord? {
         val normalized = number.filter(Char::isDigit)
-        return read(20).firstOrNull {
+        return readPage(20, 0).calls.firstOrNull {
             System.currentTimeMillis() - it.timestamp <= maxAgeMs &&
                 it.number.filter(Char::isDigit).endsWith(normalized.takeLast(7))
         }

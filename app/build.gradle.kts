@@ -11,8 +11,8 @@ android {
         applicationId = "com.fundata.callblocker"
         minSdk = 29
         targetSdk = 33
-        versionCode = 5
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.1.0"
     }
 
     signingConfigs {

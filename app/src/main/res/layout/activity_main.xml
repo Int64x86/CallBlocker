@@ -63,155 +63,29 @@
                     android:text="Включить блокировку звонков"
                     android:textAppearance="?attr/textAppearanceBodyLarge" />
 
-                <com.google.android.material.card.MaterialCardView
+                <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    app:cardCornerRadius="20dp"
-                    app:cardElevation="0dp"
-                    app:strokeWidth="1dp">
+                    android:layout_marginTop="18dp"
+                    android:text="Сигнал разрешённого звонка"
+                    android:textAppearance="?attr/textAppearanceTitleMedium"
+                    android:textStyle="bold" />
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="16dp">
+                <LinearLayout
+                    android:id="@+id/simSettingsContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
 
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="Подготовка системы"
-                            android:textAppearance="?attr/textAppearanceTitleMedium"
-                            android:textStyle="bold" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/accessibilityButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:text="Открыть Accessibility"
-                            app:backgroundTint="?attr/colorPrimary" 
-                    android:textColor="@android:color/white"/>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <com.google.android.material.textfield.TextInputLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:hint="Пакет окна звонка"
-                                app:boxBackgroundMode="outline">
-
-                                <com.google.android.material.textfield.TextInputEditText
-                                    android:id="@+id/callUiPackageEdit"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:inputType="textNoSuggestions"
-                                    android:maxLines="1"
-                                    android:singleLine="true" />
-                            </com.google.android.material.textfield.TextInputLayout>
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/callUiPackageHelpButton"
-                                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                                android:layout_width="44dp"
-                                android:layout_height="44dp"
-                                android:layout_marginStart="8dp"
-                                android:contentDescription="Описание пакета окна звонка"
-                                android:insetTop="0dp"
-                                android:insetBottom="0dp"
-                                android:minWidth="0dp"
-                                android:minHeight="0dp"
-                                android:padding="0dp"
-                                android:text="?"
-                                android:textAllCaps="false"
-                                android:textColor="?attr/colorPrimary"
-                                android:textSize="18sp"
-                                app:backgroundTint="@android:color/transparent"
-                                app:cornerRadius="22dp"
-                                app:strokeColor="?attr/colorPrimary"
-                                app:strokeWidth="1dp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <com.google.android.material.switchmaterial.SwitchMaterial
-                                android:id="@+id/ringtoneDelaySwitch"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Задерживать рингтон"
-                                android:textAppearance="?attr/textAppearanceBodyLarge" />
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/ringtoneHelpButton"
-                                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                                android:layout_width="44dp"
-                                android:layout_height="44dp"
-                                android:contentDescription="Описание задержки рингтона"
-                                android:insetTop="0dp"
-                                android:insetBottom="0dp"
-                                android:minWidth="0dp"
-                                android:minHeight="0dp"
-                                android:padding="0dp"
-                                android:text="?"
-                                android:textAllCaps="false"
-                                android:textSize="18sp"
-                                android:textColor="?attr/colorPrimary"
-                                app:backgroundTint="@android:color/transparent"
-                                app:cornerRadius="22dp"
-                                app:strokeColor="?attr/colorPrimary"
-                                app:strokeWidth="1dp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <com.google.android.material.switchmaterial.SwitchMaterial
-                                android:id="@+id/vibrationDelaySwitch"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Задерживать вибрацию"
-                                android:textAppearance="?attr/textAppearanceBodyLarge" />
-
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/vibrationHelpButton"
-                                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                                android:layout_width="44dp"
-                                android:layout_height="44dp"
-                                android:contentDescription="Описание задержки вибрации"
-                                android:insetTop="0dp"
-                                android:insetBottom="0dp"
-                                android:minWidth="0dp"
-                                android:minHeight="0dp"
-                                android:padding="0dp"
-                                android:text="?"
-                                android:textAllCaps="false"
-                                android:textSize="18sp"
-                                android:textColor="?attr/colorPrimary"
-                                app:backgroundTint="@android:color/transparent"
-                                app:cornerRadius="22dp"
-                                app:strokeColor="?attr/colorPrimary"
-                                app:strokeWidth="1dp" />
-                        </LinearLayout>
-
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
+                <TextView
+                    android:id="@+id/simSettingsEmptyText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Активные SIM не найдены"
+                    android:textAppearance="?attr/textAppearanceBodyMedium"
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:visibility="gone" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/checkPermissionsButton"
@@ -249,6 +123,23 @@
                 android:text="История вызовов"
                 android:textAppearance="?attr/textAppearanceTitleLarge"
                 android:textStyle="bold" />
+
+            <com.google.android.material.textfield.TextInputLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:hint="Поиск по номеру или тексту"
+                app:boxBackgroundMode="outline"
+                app:endIconMode="clear_text"
+                app:startIconDrawable="@android:drawable/ic_menu_search">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/callSearchInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="text"
+                    android:maxLines="1" />
+            </com.google.android.material.textfield.TextInputLayout>
 
             <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
                 android:id="@+id/callsSwipeRefresh"
